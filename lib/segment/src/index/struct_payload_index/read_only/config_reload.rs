@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use atomic_refcell::AtomicRefCell;
-use common::universal_io::UniversalReadFs;
 
 use super::{ReadOnlyIndexesMap, ReadOnlyStructPayloadIndex};
 use crate::common::operation_error::OperationResult;
@@ -51,7 +50,7 @@ impl<S: UniversalReadExt> ReadOnlyStructPayloadIndex<S> {
     /// entry on apply.
     pub fn config_reload_diff(
         &self,
-        fs: &impl UniversalReadFs<File = S>,
+        fs: &S::Fs,
         new_config: PayloadConfig,
     ) -> OperationResult<PayloadIndexReloadDiff<S>> {
         let mut added: ReadOnlyIndexesMap<S> = Default::default();
@@ -72,6 +71,7 @@ impl<S: UniversalReadExt> ReadOnlyStructPayloadIndex<S> {
                     // request-specific load profile of the original open (if
                     // any) does not outlive it.
                     if let Some(index) = ReadOnlyFieldIndex::open(
+                        fs,
                         fs,
                         &self.path,
                         field,
