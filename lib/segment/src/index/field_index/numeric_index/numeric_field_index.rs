@@ -1,3 +1,5 @@
+use std::sync::atomic::AtomicBool;
+
 use common::types::PointOffsetType;
 use common::universal_io::UserData;
 use itertools::Either;
@@ -66,14 +68,19 @@ where
     pub fn for_each_ordering_value<U: UserData + Copy>(
         &self,
         items: impl Iterator<Item = (U, PointOffsetType)>,
+        is_stopped: &AtomicBool,
         mut f: impl FnMut(U, OrderValue),
     ) -> OperationResult<()> {
         match self {
             NumericFieldIndexView::IntIndex(index) => {
-                index.for_each_value(items, |tag, value| f(tag, OrderValue::Int(value)))
+                index.for_each_value(items, is_stopped, |tag, value| {
+                    f(tag, OrderValue::Int(value))
+                })
             }
             NumericFieldIndexView::FloatIndex(index) => {
-                index.for_each_value(items, |tag, value| f(tag, OrderValue::Float(value)))
+                index.for_each_value(items, is_stopped, |tag, value| {
+                    f(tag, OrderValue::Float(value))
+                })
             }
         }
     }
@@ -92,6 +99,7 @@ pub trait NumericFieldIndexRead {
     fn for_each_ordering_value<U: UserData + Copy>(
         &self,
         items: impl Iterator<Item = (U, PointOffsetType)>,
+        is_stopped: &AtomicBool,
         f: impl FnMut(U, OrderValue),
     ) -> OperationResult<()>;
 
@@ -109,9 +117,10 @@ where
     fn for_each_ordering_value<U: UserData + Copy>(
         &self,
         items: impl Iterator<Item = (U, PointOffsetType)>,
+        is_stopped: &AtomicBool,
         f: impl FnMut(U, OrderValue),
     ) -> OperationResult<()> {
-        NumericFieldIndexView::for_each_ordering_value(self, items, f)
+        NumericFieldIndexView::for_each_ordering_value(self, items, is_stopped, f)
     }
 
     fn stream_range(
