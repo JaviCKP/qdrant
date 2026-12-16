@@ -100,6 +100,21 @@ pub struct PartialSnapshotTelemetry {
     pub is_recovering: bool,
     #[anonymize(false)]
     pub recovery_timestamp: u64,
+    /// Last partial snapshot this replica downloaded. Not included in gRPC.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[anonymize(false)]
+    pub last_download: Option<PartialSnapshotDownloadTelemetry>,
+}
+
+/// Size of a partial snapshot download
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Serialize, JsonSchema)]
+pub struct PartialSnapshotDownloadTelemetry {
+    /// Number of partial snapshots downloaded since the node started
+    pub count: u64,
+    /// When the downloaded snapshot was recovered, in milliseconds since the Unix epoch
+    pub timestamp_ms: u64,
+    /// Bytes downloaded
+    pub bytes: u64,
 }
 
 impl PartialSnapshotTelemetry {
@@ -108,6 +123,7 @@ impl PartialSnapshotTelemetry {
             ongoing_create_snapshot_requests: 0,
             is_recovering: false,
             recovery_timestamp: 0,
+            last_download: None,
         }
     }
 }

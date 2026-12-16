@@ -15,6 +15,7 @@ use collection::operations::snapshot_ops::{
 };
 use collection::operations::types::CollectionError;
 use collection::operations::verification::new_unchecked_verification_pass;
+use collection::shards::shard::ShardId;
 use collection::shards::shard_holder::shard_not_found_error;
 use fs_err as fs;
 use fs_err::tokio as tokio_fs;
@@ -881,11 +882,28 @@ async fn recover_partial_snapshot_from(
         )
         .await?;
 
+        record_partial_snapshot_download(&collection, shard_id, bytes_downloaded).await;
+
         Ok(true)
     })
     .map(|res| res.map_err(Into::into).and_then(|res| res));
 
     helpers::time_or_accept(future, wait.unwrap_or(true)).await
+}
+
+/// Records the size of a recovered partial snapshot, for demos and diagnostics
+async fn record_partial_snapshot_download(
+    collection: &collection::collection::Collection,
+    shard_id: ShardId,
+    bytes_downloaded: u64,
+) {
+    let shard_holder = collection.shards_holder();
+    let shard_holder = shard_holder.read().await;
+    if let Some(replica_set) = shard_holder.get_shard(shard_id) {
+        replica_set
+            .partial_snapshot_meta
+            .record_download(bytes_downloaded);
+    }
 }
 
 #[get("/collections/{collection_name}/shards/{shard}/snapshot/partial/manifest")]

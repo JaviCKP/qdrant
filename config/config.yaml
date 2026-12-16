@@ -227,7 +227,8 @@ storage:
     # Note: 1Kb = 1 vector of size 256
     # To explicitly disable vector indexing, set to `0`.
     # If not set, the default value will be used.
-    indexing_threshold_kb: 10000
+    # Lowered from 10000 for the cross-cluster sync demo, see DEFAULT_INDEXING_THRESHOLD_KB
+    indexing_threshold_kb: 200
 
     # Interval between forced flushes.
     flush_interval_sec: 5

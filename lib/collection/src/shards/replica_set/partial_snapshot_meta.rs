@@ -3,8 +3,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use common::scope_tracker::{ScopeTracker, ScopeTrackerGuard};
+use parking_lot::Mutex;
 
 use crate::operations::types::{CollectionError, CollectionResult};
+use crate::shards::telemetry::PartialSnapshotDownloadTelemetry;
 
 /// API Flow:
 ///
@@ -43,6 +45,9 @@ pub struct PartialSnapshotMeta {
 
     /// Timestamp of the last successful snapshot recovery.
     recovery_timestamp: AtomicU64,
+
+    /// Size of the last partial snapshot this replica downloaded, for demos and diagnostics.
+    last_download: Mutex<Option<PartialSnapshotDownloadTelemetry>>,
 }
 
 impl PartialSnapshotMeta {
@@ -92,6 +97,28 @@ impl PartialSnapshotMeta {
             .as_secs();
 
         self.recovery_timestamp.store(timestamp, Ordering::Relaxed);
+    }
+}
+
+impl PartialSnapshotMeta {
+    pub fn last_download(&self) -> Option<PartialSnapshotDownloadTelemetry> {
+        *self.last_download.lock()
+    }
+
+    /// Records a downloaded and recovered partial snapshot of `bytes`
+    pub fn record_download(&self, bytes: u64) {
+        let timestamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO)
+            .as_millis() as u64;
+
+        let mut last_download = self.last_download.lock();
+        let count = last_download.map_or(0, |download| download.count) + 1;
+        *last_download = Some(PartialSnapshotDownloadTelemetry {
+            count,
+            timestamp_ms: timestamp,
+            bytes,
+        });
     }
 }
 
