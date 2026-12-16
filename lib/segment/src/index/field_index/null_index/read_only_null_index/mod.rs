@@ -31,7 +31,7 @@ pub struct ReadOnlyNullIndex<S: UniversalRead> {
     pub(super) storage: ReadOnlyStorage<S>,
     pub(super) total_point_count: usize,
     /// Value counts per point, read on the first `values_count` condition only
-    pub(super) values_counts: LazyValuesCounts<S::Fs>,
+    pub(super) values_counts: LazyValuesCounts<S>,
 }
 
 pub(super) struct ReadOnlyStorage<S: UniversalRead> {
@@ -104,7 +104,7 @@ mod tests {
         type RoFs = <ReadOnly<MmapFile> as UniversalRead>::Fs;
         let fs = RoFs::from_context(Default::default()).unwrap();
 
-        let index = ReadOnlyNullIndex::<ReadOnly<MmapFile>>::open(&fs, &fs, dir.path(), total)
+        let index = ReadOnlyNullIndex::<ReadOnly<MmapFile>>::open(&fs, dir.path(), total)
             .unwrap()
             .unwrap();
 
@@ -200,7 +200,7 @@ mod tests {
         let fs = RoFs::from_context(Default::default()).unwrap();
 
         // Read-only view of points 0..=3, taken before the writer continues.
-        let mut reloaded = ReadOnlyNullIndex::<ReadOnly<MmapFile>>::open(&fs, &fs, dir.path(), 4)
+        let mut reloaded = ReadOnlyNullIndex::<ReadOnly<MmapFile>>::open(&fs, dir.path(), 4)
             .unwrap()
             .unwrap();
 
@@ -227,7 +227,7 @@ mod tests {
             )
             .unwrap();
 
-        let fresh = ReadOnlyNullIndex::<ReadOnly<MmapFile>>::open(&fs, &fs, dir.path(), total)
+        let fresh = ReadOnlyNullIndex::<ReadOnly<MmapFile>>::open(&fs, dir.path(), total)
             .unwrap()
             .unwrap();
 
@@ -306,12 +306,12 @@ mod tests {
         // `has_values` present, `is_null` removed.
         let dir = build();
         fs_err::remove_dir_all(dir.path().join(IS_NULL_DIRNAME)).unwrap();
-        assert!(ReadOnlyNullIndex::<ReadOnly<MmapFile>>::open(&fs, &fs, dir.path(), 1).is_err());
+        assert!(ReadOnlyNullIndex::<ReadOnly<MmapFile>>::open(&fs, dir.path(), 1).is_err());
 
         // `is_null` present, `has_values` removed.
         let dir = build();
         fs_err::remove_dir_all(dir.path().join(HAS_VALUES_DIRNAME)).unwrap();
-        assert!(ReadOnlyNullIndex::<ReadOnly<MmapFile>>::open(&fs, &fs, dir.path(), 1).is_err());
+        assert!(ReadOnlyNullIndex::<ReadOnly<MmapFile>>::open(&fs, dir.path(), 1).is_err());
     }
 
     /// Value counts are written by the immutable builder only, and read on first
@@ -325,7 +325,7 @@ mod tests {
         type RoFs = <ReadOnly<MmapFile> as UniversalRead>::Fs;
         let fs = RoFs::from_context(Default::default()).unwrap();
         let open = |dir: &TempDir| {
-            ReadOnlyNullIndex::<ReadOnly<MmapFile>>::open(&fs, &fs, dir.path(), 3)
+            ReadOnlyNullIndex::<ReadOnly<MmapFile>>::open(&fs, dir.path(), 3)
                 .unwrap()
                 .unwrap()
         };
@@ -348,8 +348,11 @@ mod tests {
         assert!(NullIndexRead::files(&immutable).contains(&file));
         drop(immutable);
 
+        // Opened cold: nothing is read until the first `values_count` condition
         let index = open(&dir);
+        assert!(!index.values_counts.is_loaded());
         let counts = index.values_counts().unwrap().unwrap();
+        assert!(index.values_counts.is_loaded());
         let two = ValuesCount {
             lt: None,
             gt: None,
@@ -358,12 +361,10 @@ mod tests {
         };
         assert_eq!(counts.matching_non_zero(&two).iter().collect_vec(), [0]);
 
-        // Opened, then the file goes away: it wasn't read at open
-        let unread = open(&dir);
+        // No counts file: the index opens, and has no counts
+        drop(index);
         fs_err::remove_file(&file).unwrap();
-        assert!(unread.values_counts().unwrap().is_none());
-        // Still served from memory once read
-        assert!(index.values_counts().unwrap().is_some());
+        assert!(open(&dir).values_counts().unwrap().is_none());
 
         // No counts for a mutable index, for one built without them, or with
         // several values for a point
@@ -387,6 +388,7 @@ mod tests {
 
         for dir in [&mutable_dir, &without_dir, &several_dir] {
             assert!(!dir.path().join(VALUES_COUNTS_FILE).exists());
+            assert!(open(dir).values_counts().unwrap().is_none());
         }
     }
 }

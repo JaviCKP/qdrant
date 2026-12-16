@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use atomic_refcell::AtomicRefCell;
 use common::storage_version::{StorageVersion, VERSION_FILE};
-use common::universal_io::{UniversalReadFsAsync, read_json_via};
+use common::universal_io::{UniversalReadFs, UniversalReadFsAsync, read_json_via};
 
 use super::{ReadOnlySegment, ReadOnlyVectorData};
 use crate::common::operation_error::{OperationError, OperationResult};
@@ -222,7 +222,10 @@ impl<S: UniversalReadExt<Fs: UniversalReadFsAsync> + 'static> ReadOnlySegment<S>
 
     /// Load the payload field-index diff (delegates to the payload index, which
     /// loads its own new/changed field indexes under a shared borrow).
-    fn diff_payload(&self, fs: &S::Fs) -> OperationResult<PayloadIndexReloadDiff<S>> {
+    fn diff_payload(
+        &self,
+        fs: &impl UniversalReadFs<File = S>,
+    ) -> OperationResult<PayloadIndexReloadDiff<S>> {
         let payload_index_path = get_payload_index_path(&self.segment_path);
         let payload_config_path = PayloadConfig::get_config_path(&payload_index_path);
         let new_payload_config = PayloadConfig::load_universal(fs, &payload_config_path)?
