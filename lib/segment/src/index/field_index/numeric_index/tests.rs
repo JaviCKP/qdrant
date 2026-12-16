@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use ahash::AHashSet;
 use blobstore::Blob;
 use common::ambient;
 use common::bitvec::{BitSlice, BitVec};
@@ -490,26 +491,31 @@ fn test_formula_reports_unreadable_numeric_values(#[case] default: Option<f64>) 
     .unwrap();
 
     let path = JsonPath::new("value");
-    let defaults = default
+    let defaults: HashMap<_, _> = default
         .map(|default| (VariableId::Payload(path.clone()), Value::from(default)))
         .into_iter()
         .collect();
-    let scorer = FormulaScorer::new(
-        ParsedExpression::new_payload_id(path.clone()),
-        &[],
-        HashMap::from([(path, index.value_retriever())]),
-        Vec::new(),
-        defaults,
-    );
+    let points = AHashSet::from([3]);
+    let score = || {
+        let retriever = index.value_retriever(&points)?;
+        FormulaScorer::new(
+            ParsedExpression::new_payload_id(path.clone()),
+            &[],
+            HashMap::from([(path.clone(), retriever)]),
+            Vec::new(),
+            defaults.clone(),
+        )
+        .score(3)
+    };
 
-    assert_eq!(scorer.score(3).unwrap(), 3.0);
+    assert_eq!(score().unwrap(), 3.0);
 
     fail_reads.store(true, Ordering::Relaxed);
-    assert_injected(scorer.score(3), "formula score");
+    assert_injected(score(), "formula score");
 
     // The failure was transient: nothing was cached as "no values".
     fail_reads.store(false, Ordering::Relaxed);
-    assert_eq!(scorer.score(3).unwrap(), 3.0);
+    assert_eq!(score().unwrap(), 3.0);
 }
 
 #[rstest]
