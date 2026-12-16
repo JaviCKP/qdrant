@@ -4,7 +4,7 @@ mod routing;
 mod shard_management;
 mod snapshots;
 mod transfers;
-pub(crate) use resharding::ReshardingCheck;
+pub(crate) use resharding::{OperationsByMode, ReshardingCheck};
 pub mod shard_mapping;
 pub mod shared_shard_holder;
 
