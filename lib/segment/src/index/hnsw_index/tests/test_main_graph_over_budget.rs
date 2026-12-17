@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -26,8 +26,8 @@ use crate::segment::Segment;
 use crate::segment_constructor::VectorIndexBuildArgs;
 use crate::segment_constructor::simple_segment_constructor::build_simple_segment;
 use crate::types::{
-    Condition, Distance, FieldCondition, Filter, HnswConfig, HnswGlobalConfig, Match,
-    PayloadSchemaType, SearchParams, SeqNumberType,
+    Condition, Distance, FieldCondition, Filter, HnswConfig, HnswGlobalConfig, IndexingEffort,
+    Match, PayloadSchemaType, SearchParams, SeqNumberType,
 };
 
 const DIM: usize = 16;
@@ -54,10 +54,24 @@ struct Tags {
 }
 
 /// About 216 points per tag, and 10.8 times the points of the segment in all the blocks of
-/// the field: above its budget of 8 times.
+/// the field: above its budget of 8 times, and within the 16 times of a high effort.
 const OVER_BUDGET: Tags = Tags {
     count: 100,
     per_point: 12,
+};
+
+/// About 180 points per tag, and 6.3 times the points of the segment in all the blocks: above
+/// the budget of a low effort, 6 times, and within the default one.
+const OVER_LOW_BUDGET: Tags = Tags {
+    count: 70,
+    per_point: 7,
+};
+
+/// About 216 points per tag, and 18 times the points of the segment in all the blocks: above
+/// the budget of a high effort, 16 times, and within the 24 times of the highest one.
+const OVER_HIGH_BUDGET: Tags = Tags {
+    count: 167,
+    per_point: 20,
 };
 
 /// About 240 points per tag, and 3.6 times the points of the segment in all the blocks.
@@ -110,8 +124,17 @@ fn make_segment(path: &Path, vectors: &[Vec<f32>], tags: Tags) -> (Segment, Vec<
 }
 
 /// What the index of `segment` at `path` is built and opened with: `m = 0`, so no main graph is
-/// asked for.
+/// asked for, and the default effort.
 fn open_args<'a>(path: &'a Path, segment: &Segment) -> HnswIndexOpenArgs<'a> {
+    open_args_with_effort(path, segment, None)
+}
+
+/// Like [`open_args`], with an `indexing_effort`.
+fn open_args_with_effort<'a>(
+    path: &'a Path,
+    segment: &Segment,
+    indexing_effort: Option<IndexingEffort>,
+) -> HnswIndexOpenArgs<'a> {
     let full_scan_threshold_kb = THRESHOLD_POINTS * DIM * size_of::<f32>() / 1024;
     let hnsw_config = HnswConfig {
         m: 0,
@@ -119,6 +142,7 @@ fn open_args<'a>(path: &'a Path, segment: &Segment) -> HnswIndexOpenArgs<'a> {
         full_scan_threshold: full_scan_threshold_kb,
         max_indexing_threads: 1,
         payload_m: Some(PAYLOAD_M),
+        indexing_effort,
         ..Default::default()
     };
     HnswIndexOpenArgs {
@@ -151,9 +175,18 @@ fn build_index_counting<R: Rng + ?Sized>(
     segment: &Segment,
     old_indices: &[Arc<AtomicRefCell<VectorIndexEnum>>],
 ) -> (HNSWIndex, usize) {
+    build_counting(rng, open_args(path, segment), old_indices)
+}
+
+/// Like [`build_index_counting`], with any `open_args`.
+fn build_counting<R: Rng + ?Sized>(
+    rng: &mut R,
+    open_args: HnswIndexOpenArgs<'_>,
+    old_indices: &[Arc<AtomicRefCell<VectorIndexEnum>>],
+) -> (HNSWIndex, usize) {
     let (progress_view, progress) = new_progress_tracker();
     let index = HNSWIndex::build(
-        open_args(path, segment),
+        open_args,
         VectorIndexBuildArgs {
             permit: &mut ResourcePermit::dummy(1),
             old_indices,
@@ -353,6 +386,77 @@ fn test_field_within_budget_gets_no_main_graph() {
     assert!(filtered >= 0.9, "recall {filtered:.3}");
 }
 
+/// The budget follows the effort of the build. Tags over the budget of one effort get a main
+/// graph there, and the blocks within that budget. They are within the budget of the next
+/// effort, where they get no main graph, and every block.
+///
+/// One test per effort, so that they run in parallel: each builds two graphs of the blocks of
+/// up to 18 times the points of the segment.
+fn check_budget_follows_the_effort(
+    tags: Tags,
+    effort: IndexingEffort,
+    budget_segments: usize,
+    next_effort: IndexingEffort,
+) {
+    let _scope = ambient::test_guard();
+    let mut rng = StdRng::seed_from_u64(42);
+    let dir = Builder::new().prefix("budget_effort").tempdir().unwrap();
+
+    let vectors = vectors(&mut rng);
+    let (segment, tag_points) = make_segment(&dir.path().join("segment"), &vectors, tags);
+    let block_total = tag_points.iter().sum::<usize>();
+    let budget = budget_segments * POINTS;
+    assert!(
+        (budget + 1..=2 * budget).contains(&block_total),
+        "{block_total} points in blocks, budget {budget} with {effort:?}",
+    );
+
+    // Only which blocks are linked is checked, not the recall: the lowest `ef_construct` that
+    // still fills the links is enough, and the builds take a fraction of the time
+    let open_args = |path, effort| {
+        open_args_with_effort(path, &segment, Some(effort))
+            .tap_mut(|args| args.hnsw_config.ef_construct = Some(PAYLOAD_M))
+    };
+
+    let over_path = dir.path().join("hnsw_over");
+    let (_, block_points) = build_counting(&mut rng, open_args(&over_path, effort), &[]);
+    assert_eq!(saved_config(&over_path).m, PAYLOAD_M, "{effort:?}");
+    assert!(
+        (budget / 2..=budget).contains(&block_points),
+        "{block_points} points linked in blocks, budget {budget} with {effort:?}",
+    );
+
+    let within_path = dir.path().join("hnsw_within");
+    let (_, block_points) = build_counting(&mut rng, open_args(&within_path, next_effort), &[]);
+    assert_eq!(saved_config(&within_path).m, 0, "{next_effort:?}");
+    assert_eq!(block_points, block_total, "{next_effort:?}");
+}
+
+#[test]
+fn test_budget_follows_the_low_effort() {
+    check_budget_follows_the_effort(
+        OVER_LOW_BUDGET,
+        IndexingEffort::Low,
+        6,
+        IndexingEffort::Medium,
+    );
+}
+
+#[test]
+fn test_budget_follows_the_medium_effort() {
+    check_budget_follows_the_effort(OVER_BUDGET, IndexingEffort::Medium, 8, IndexingEffort::High);
+}
+
+#[test]
+fn test_budget_follows_the_high_effort() {
+    check_budget_follows_the_effort(
+        OVER_HIGH_BUDGET,
+        IndexingEffort::High,
+        16,
+        IndexingEffort::XHigh,
+    );
+}
+
 /// The next build of a segment over budget decides the same, so it heals the graph with the
 /// main graph it was not asked for: the points keep their levels. A build from scratch draws
 /// new ones.
@@ -378,54 +482,96 @@ fn test_graph_with_added_main_graph_is_healed() {
     assert_ne!(levels(&fresh), old_levels);
 }
 
-/// The graph of `old_segment`, and the one built of `segment` with it as the old graph.
-fn build_after(
-    rng: &mut StdRng,
-    dir: &Path,
-    old_segment: &Segment,
-    segment: &Segment,
-) -> (HNSWIndex, HNSWIndex) {
-    let old = build_index(rng, &dir.join("hnsw_old"), old_segment, &[]);
-    let old = Arc::new(AtomicRefCell::new(VectorIndexEnum::Hnsw(old)));
-    let index = build_index(rng, &dir.join("hnsw"), segment, std::slice::from_ref(&old));
-    let old = Arc::into_inner(old).unwrap().into_inner();
-    let VectorIndexEnum::Hnsw(old) = old else {
-        unreachable!("the old index is an HNSW index");
-    };
-    (old, index)
+/// The graph of `old_segment`, built once and reused as the old graph of every build of
+/// [`OldGraph::build_after`].
+struct OldGraph {
+    dir: PathBuf,
+    index: Arc<AtomicRefCell<VectorIndexEnum>>,
 }
 
-/// An old graph built on the other side of the budget is not reused: one has a main graph,
-/// and the other must not. A build that reuses an old graph keeps the levels of its points,
-/// as it does on the same side of the budget.
+impl OldGraph {
+    fn new(rng: &mut StdRng, dir: &Path, old_segment: &Segment) -> Self {
+        let index = build_index(rng, &dir.join("hnsw_old"), old_segment, &[]);
+        Self {
+            dir: dir.to_path_buf(),
+            index: Arc::new(AtomicRefCell::new(VectorIndexEnum::Hnsw(index))),
+        }
+    }
+
+    /// The graph built of `segment` at `name` with this one as the old graph, and where it is.
+    fn build_after(&self, rng: &mut StdRng, name: &str, segment: &Segment) -> (HNSWIndex, PathBuf) {
+        let path = self.dir.join(name);
+        let index = build_index(rng, &path, segment, std::slice::from_ref(&self.index));
+        (index, path)
+    }
+
+    fn tagged_levels(&self) -> Vec<usize> {
+        let VectorIndexEnum::Hnsw(old) = &*self.index.borrow() else {
+            unreachable!("the old index is an HNSW index");
+        };
+        tagged_levels(old)
+    }
+}
+
+// An old graph built on the other side of the budget is not reused: one has a main graph, and
+// the other must not. A build that reuses an old graph keeps the levels of its points, as it
+// does on the same side of the budget. One test per old graph, so that each old graph is built
+// once and the two run in parallel.
+
+/// An old graph over the budget is reused over it, in another segment of the same points, and
+/// not within it: no link of the old main graph is kept.
 #[test]
-fn test_old_graph_is_not_reused_across_the_budget() {
+fn test_old_graph_over_budget_is_not_reused_within_it() {
     let _scope = ambient::test_guard();
     let mut rng = StdRng::seed_from_u64(42);
-    let dir = Builder::new().prefix("across_budget").tempdir().unwrap();
+    let dir = Builder::new()
+        .prefix("across_budget_over")
+        .tempdir()
+        .unwrap();
     let path = |name: &str| dir.path().join(name);
 
     let vectors = vectors(&mut rng);
     let (over, _) = make_segment(&path("segment_over"), &vectors, OVER_BUDGET);
     let (over_too, _) = make_segment(&path("segment_over_too"), &vectors, OVER_BUDGET);
     let (within, _) = make_segment(&path("segment_within"), &vectors, WITHIN_BUDGET);
-    let (within_too, _) = make_segment(&path("segment_within_too"), &vectors, WITHIN_BUDGET);
+    let old = OldGraph::new(&mut rng, dir.path(), &over);
 
-    // The same side of the budget, in another segment of the same points: reused
-    let (old, index) = build_after(&mut rng, &path("over_over"), &over, &over_too);
-    assert_eq!(tagged_levels(&index), tagged_levels(&old));
-    let (old, index) = build_after(&mut rng, &path("within_within"), &within, &within_too);
-    assert_eq!(tagged_levels(&index), tagged_levels(&old));
+    // The same side of the budget: reused
+    let (index, _) = old.build_after(&mut rng, "over_over", &over_too);
+    assert_eq!(tagged_levels(&index), old.tagged_levels());
 
-    // Within the budget, then over it: the main graph is built from scratch
-    let (old, index) = build_after(&mut rng, &path("within_over"), &within, &over);
-    assert_eq!(saved_config(&path("within_over").join("hnsw")).m, PAYLOAD_M);
-    assert_eq!(linked_untagged_points(&index), POINTS / UNTAGGED_EVERY);
-    assert_ne!(tagged_levels(&index), tagged_levels(&old));
-
-    // Over the budget, then within it: no link of the old main graph is kept
-    let (old, index) = build_after(&mut rng, &path("over_within"), &over, &within);
-    assert_eq!(saved_config(&path("over_within").join("hnsw")).m, 0);
+    // Within the budget: the graph is built from scratch, without a main graph
+    let (index, hnsw_path) = old.build_after(&mut rng, "over_within", &within);
+    assert_eq!(saved_config(&hnsw_path).m, 0);
     assert_eq!(linked_untagged_points(&index), 0);
-    assert_ne!(tagged_levels(&index), tagged_levels(&old));
+    assert_ne!(tagged_levels(&index), old.tagged_levels());
+}
+
+/// An old graph within the budget is reused within it, in another segment of the same points,
+/// and not over it: the main graph is built from scratch.
+#[test]
+fn test_old_graph_within_budget_is_not_reused_over_it() {
+    let _scope = ambient::test_guard();
+    let mut rng = StdRng::seed_from_u64(42);
+    let dir = Builder::new()
+        .prefix("across_budget_within")
+        .tempdir()
+        .unwrap();
+    let path = |name: &str| dir.path().join(name);
+
+    let vectors = vectors(&mut rng);
+    let (within, _) = make_segment(&path("segment_within"), &vectors, WITHIN_BUDGET);
+    let (within_too, _) = make_segment(&path("segment_within_too"), &vectors, WITHIN_BUDGET);
+    let (over, _) = make_segment(&path("segment_over"), &vectors, OVER_BUDGET);
+    let old = OldGraph::new(&mut rng, dir.path(), &within);
+
+    // The same side of the budget: reused
+    let (index, _) = old.build_after(&mut rng, "within_within", &within_too);
+    assert_eq!(tagged_levels(&index), old.tagged_levels());
+
+    // Over the budget: the main graph is built from scratch
+    let (index, hnsw_path) = old.build_after(&mut rng, "within_over", &over);
+    assert_eq!(saved_config(&hnsw_path).m, PAYLOAD_M);
+    assert_eq!(linked_untagged_points(&index), POINTS / UNTAGGED_EVERY);
+    assert_ne!(tagged_levels(&index), old.tagged_levels());
 }

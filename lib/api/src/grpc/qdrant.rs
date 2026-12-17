@@ -2113,7 +2113,7 @@ pub struct LocalShardInfo {
     /// History of the replica's data, as generations of updates. Replicas that share a generation
     /// have the same data up to where it ends on either of them.
     #[prost(message, optional, tag = "5")]
-    pub generations: ::core::option::Option<ShardGenerationsInfo>,
+    pub history: ::core::option::Option<ShardHistory>,
 }
 #[allow(clippy::all)]
 #[derive(serde::Serialize)]
@@ -2129,7 +2129,7 @@ pub struct ShardGeneration {
 #[allow(clippy::all)]
 #[derive(serde::Serialize)]
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct ShardGenerationsInfo {
+pub struct ShardHistory {
     /// Highest segment version of the shard
     #[prost(uint64, tag = "1")]
     pub version: u64,
@@ -4508,6 +4508,9 @@ pub struct InitiateShardTransferRequest {
     /// Peer ID of the transfer source, checked against the registered shard transfer
     #[prost(uint64, optional, tag = "3")]
     pub from_peer_id: ::core::option::Option<u64>,
+    /// The source shard is marked for cleanup, so the target must be marked too
+    #[prost(bool, optional, tag = "4")]
+    pub cleanup_required: ::core::option::Option<bool>,
 }
 #[allow(clippy::all)]
 #[derive(validator::Validate)]
@@ -4558,6 +4561,9 @@ pub struct GetShardRecoveryPointResponse {
     /// Time spent to process
     #[prost(double, tag = "2")]
     pub time: f64,
+    /// How many records a WAL delta scan can read backwards from the end of the WAL
+    #[prost(uint64, optional, tag = "3")]
+    pub tagged_records: ::core::option::Option<u64>,
 }
 #[allow(clippy::all)]
 #[derive(serde::Serialize)]
@@ -7631,6 +7637,9 @@ pub struct SparseIndices {
     #[prost(uint32, repeated, tag = "1")]
     pub data: ::prost::alloc::vec::Vec<u32>,
 }
+/// Text document to be embedded into a vector by the specified model.
+/// The `qdrant/bm25` model is computed by Qdrant itself and works everywhere.
+/// Other models require Qdrant Cloud Inference.
 #[allow(clippy::all)]
 #[derive(serde::Serialize)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -7645,6 +7654,8 @@ pub struct Document {
     #[prost(map = "string, message", tag = "4")]
     pub options: ::std::collections::HashMap<::prost::alloc::string::String, Value>,
 }
+/// Image to be embedded into a vector by the specified model.
+/// Requires Qdrant Cloud Inference.
 #[allow(clippy::all)]
 #[derive(serde::Serialize)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -7659,6 +7670,8 @@ pub struct Image {
     #[prost(map = "string, message", tag = "3")]
     pub options: ::std::collections::HashMap<::prost::alloc::string::String, Value>,
 }
+/// Custom object to be embedded into a vector by the specified model.
+/// Requires Qdrant Cloud Inference.
 #[allow(clippy::all)]
 #[derive(serde::Serialize)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -16605,9 +16618,9 @@ pub struct LocalShardTelemetry {
         ::prost::alloc::string::String,
         u64,
     >,
-    /// Generations of the shard
+    /// History of the shard's data, as generations of updates
     #[prost(message, optional, tag = "13")]
-    pub generations: ::core::option::Option<ShardGenerationsInfo>,
+    pub history: ::core::option::Option<ShardHistory>,
 }
 #[allow(clippy::all)]
 #[derive(serde::Serialize)]

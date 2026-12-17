@@ -226,7 +226,7 @@ pub trait InvertedIndex {
     fn score_bm25(
         &self,
         query: &Bm25Query,
-        accept: &Bm25Accept<'_>,
+        accept: &Bm25Accept<'_, '_>,
         limit: usize,
         is_stopped: &AtomicBool,
     ) -> OperationResult<Vec<ScoredPointOffset>>;
@@ -396,9 +396,9 @@ pub trait InvertedIndex {
         point_id: PointOffsetType,
     ) -> OperationResult<bool>;
 
-    fn values_is_empty(&self, point_id: PointOffsetType) -> bool;
+    fn values_is_empty(&self, point_id: PointOffsetType) -> OperationResult<bool>;
 
-    fn values_count(&self, point_id: PointOffsetType) -> usize;
+    fn values_count(&self, point_id: PointOffsetType) -> OperationResult<usize>;
 
     fn points_count(&self) -> usize;
 

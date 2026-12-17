@@ -1,24 +1,25 @@
-//! gRPC conversions of [`ShardGenerationsInfo`].
+//! gRPC conversions of [`ShardHistory`].
 
 use std::str::FromStr as _;
 
 use api::grpc::qdrant as grpc;
 use uuid::Uuid;
 
-use super::{Generation, ShardGenerations, ShardGenerationsInfo};
+use super::{Generation, ShardGenerations, ShardHistory};
 
-impl From<ShardGenerationsInfo> for grpc::ShardGenerationsInfo {
-    fn from(info: ShardGenerationsInfo) -> Self {
-        let ShardGenerationsInfo {
+impl From<ShardHistory> for grpc::ShardHistory {
+    fn from(history: ShardHistory) -> Self {
+        let ShardHistory {
             version,
             generations,
-        } = info;
+        } = history;
 
         Self {
             version,
-            generations: Vec::from(generations)
-                .into_iter()
-                .map(|Generation { id, start }| grpc::ShardGeneration {
+            generations: generations
+                .as_slice()
+                .iter()
+                .map(|&Generation { id, start }| grpc::ShardGeneration {
                     id: id.to_string(),
                     start,
                 })
@@ -28,14 +29,14 @@ impl From<ShardGenerationsInfo> for grpc::ShardGenerationsInfo {
 }
 
 /// Checks that the generations, from a peer, are ones a shard could have.
-impl TryFrom<grpc::ShardGenerationsInfo> for ShardGenerationsInfo {
+impl TryFrom<grpc::ShardHistory> for ShardHistory {
     type Error = tonic::Status;
 
-    fn try_from(info: grpc::ShardGenerationsInfo) -> Result<Self, Self::Error> {
-        let grpc::ShardGenerationsInfo {
+    fn try_from(history: grpc::ShardHistory) -> Result<Self, Self::Error> {
+        let grpc::ShardHistory {
             version,
             generations,
-        } = info;
+        } = history;
 
         let generations = generations
             .into_iter()
@@ -47,7 +48,8 @@ impl TryFrom<grpc::ShardGenerationsInfo> for ShardGenerationsInfo {
             })
             .collect::<Result<Vec<_>, tonic::Status>>()?;
 
-        let generations = ShardGenerations::try_from(generations).map_err(|err| {
+        let generations = ShardGenerations(generations);
+        generations.validate().map_err(|err| {
             tonic::Status::invalid_argument(format!("invalid shard generations: {err}"))
         })?;
 

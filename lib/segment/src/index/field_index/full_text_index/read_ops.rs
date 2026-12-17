@@ -57,7 +57,7 @@ impl FullTextIndexRead for FullTextIndex {
         }
     }
 
-    fn values_count(&self, point_id: PointOffsetType) -> usize {
+    fn values_count(&self, point_id: PointOffsetType) -> OperationResult<usize> {
         match self {
             Self::Mutable(index) => index.values_count(point_id),
             Self::Immutable(index) => index.values_count(point_id),
@@ -88,7 +88,7 @@ impl FullTextIndexRead for FullTextIndex {
     fn score_bm25(
         &self,
         query: &Bm25Query,
-        accept: &Bm25Accept<'_>,
+        accept: &Bm25Accept<'_, '_>,
         limit: usize,
         is_stopped: &AtomicBool,
     ) -> OperationResult<Vec<ScoredPointOffset>> {
@@ -115,7 +115,7 @@ impl FullTextIndexRead for FullTextIndex {
         }
     }
 
-    fn values_is_empty(&self, point_id: PointOffsetType) -> bool {
+    fn values_is_empty(&self, point_id: PointOffsetType) -> OperationResult<bool> {
         match self {
             Self::Mutable(index) => index.values_is_empty(point_id),
             Self::Immutable(index) => index.values_is_empty(point_id),
