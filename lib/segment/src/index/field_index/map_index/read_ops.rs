@@ -10,6 +10,7 @@ use fnv::FnvBuildHasher;
 use indexmap::IndexSet;
 use memchr::memmem::Finder;
 
+use super::except_checker::ExcludedPoints;
 use super::key::MapIndexKey;
 use super::{IdIter, MapIndex};
 use crate::common::operation_error::{OperationError, OperationResult};
@@ -62,6 +63,18 @@ pub trait MapIndexRead<'a, N: MapIndexKey + ?Sized + 'a>: Sized {
     ) -> OperationResult<()>;
 
     fn get_values(&'a self, idx: PointOffsetType) -> Option<impl Iterator<Item = Cow<'a, N>> + 'a>;
+
+    /// Whether `idx` is live and holds at least one value: the same as
+    /// [`Self::check_values_any`] with a predicate that accepts every value.
+    /// Variants that can answer from memory, without reading the values, override it.
+    fn has_values(&self, idx: PointOffsetType) -> OperationResult<bool> {
+        self.check_values_any(idx, |_| true)
+    }
+
+    /// Whether every point is known to hold at most one value. `false` if unknown.
+    fn is_single_valued(&self) -> bool {
+        false
+    }
 
     fn values_count(&self, idx: PointOffsetType) -> Option<usize>;
 
@@ -271,6 +284,7 @@ pub trait MapIndexRead<'a, N: MapIndexKey + ?Sized + 'a>: Sized {
     fn match_value_checker(&'a self, value: impl Borrow<N>) -> MapConditionChecker<'a, N, Self> {
         MapConditionChecker {
             index: self,
+            excluded: None,
 
             predicate: MapPredicate::Value(<N as MapIndexKey>::to_owned(value.borrow())),
         }
@@ -283,6 +297,7 @@ pub trait MapIndexRead<'a, N: MapIndexKey + ?Sized + 'a>: Sized {
     fn match_prefix_checker(&'a self, prefix: impl Borrow<N>) -> MapConditionChecker<'a, N, Self> {
         MapConditionChecker {
             index: self,
+            excluded: None,
 
             predicate: MapPredicate::Prefix(<N as MapIndexKey>::to_owned(prefix.borrow())),
         }
@@ -292,6 +307,7 @@ pub trait MapIndexRead<'a, N: MapIndexKey + ?Sized + 'a>: Sized {
     fn match_substring_checker(&'a self, substring: &str) -> MapConditionChecker<'a, N, Self> {
         MapConditionChecker {
             index: self,
+            excluded: None,
 
             // Built once per condition, not once per checked value.
             predicate: MapPredicate::Substring(Box::new(Finder::new(substring).into_owned())),
@@ -317,6 +333,7 @@ pub trait MapIndexRead<'a, N: MapIndexKey + ?Sized + 'a>: Sized {
             .collect();
         MapConditionChecker {
             index: self,
+            excluded: None,
 
             predicate: if scan {
                 MapPredicate::AnyScan { list, negate }
@@ -369,6 +386,22 @@ where
             MapIndex::Mutable(index) => index.for_each_matching_value(items, check_fn, on_match),
             MapIndex::Immutable(index) => index.for_each_matching_value(items, check_fn, on_match),
             MapIndex::OnDisk(index) => index.for_each_matching_value(items, check_fn, on_match),
+        }
+    }
+
+    fn has_values(&self, idx: PointOffsetType) -> OperationResult<bool> {
+        match self {
+            MapIndex::Mutable(index) => index.has_values(idx),
+            MapIndex::Immutable(index) => index.has_values(idx),
+            MapIndex::OnDisk(index) => index.has_values(idx),
+        }
+    }
+
+    fn is_single_valued(&self) -> bool {
+        match self {
+            MapIndex::Mutable(index) => index.is_single_valued(),
+            MapIndex::Immutable(index) => index.is_single_valued(),
+            MapIndex::OnDisk(index) => index.is_single_valued(),
         }
     }
 
@@ -601,11 +634,14 @@ where
 }
 
 pub struct MapConditionChecker<'a, N: MapIndexKey + ?Sized, T> {
-    index: &'a T,
-    predicate: MapPredicate<N>,
+    pub(super) index: &'a T,
+    pub(super) predicate: MapPredicate<N>,
+    /// For [`crate::types::Match::Except`], the points holding an excluded value, if
+    /// read up front (see [`MapConditionChecker::read_excluded`]).
+    pub(super) excluded: Option<ExcludedPoints>,
 }
 
-enum MapPredicate<N: MapIndexKey + ?Sized> {
+pub(super) enum MapPredicate<N: MapIndexKey + ?Sized> {
     /// For [`crate::types::Match::Value`].
     Value(<N as MapIndexKey>::Owned),
     /// For [`crate::types::Match::Prefix`]; meaningful for string keys only
@@ -637,6 +673,11 @@ where
     type Error = OperationError;
 
     fn check(&self, point_id: PointOffsetType) -> OperationResult<bool> {
+        if let Some(excluded) = &self.excluded
+            && let Some(matched) = excluded.decide(self.index, point_id)?
+        {
+            return Ok(matched);
+        }
         self.index
             .check_values_any(point_id, |value| self.matches(value))
     }
@@ -648,8 +689,24 @@ where
         _rest: Rest,
     ) -> OperationResult<usize> {
         let p = Partitioner::new(ids);
+        let Some(excluded) = &self.excluded else {
+            self.index.for_each_matching_value(
+                p.iter().map(|item| (item, item.point_id())),
+                |value| self.matches(value),
+                |item, matched| p.write(item, matched == select.is_match()),
+            )?;
+            return Ok(p.finish());
+        };
+        // Decide from memory what the excluded points allow, read the values of the rest.
+        let mut undecided = Vec::new();
+        for item in p.iter() {
+            match excluded.decide(self.index, item.point_id())? {
+                Some(matched) => p.write(item, matched == select.is_match()),
+                None => undecided.push(item),
+            }
+        }
         self.index.for_each_matching_value(
-            p.iter().map(|item| (item, item.point_id())),
+            undecided.into_iter().map(|item| (item, item.point_id())),
             |value| self.matches(value),
             |item, matched| p.write(item, matched == select.is_match()),
         )?;
